@@ -200,7 +200,7 @@ class Responder(Generic[A, R]):
 
     Due to variance rules, we have to control the generics for this type
     manually. This allows it to bind the message with its reply R during
-    construction, but allow type erasure as a `Responder[A, object]` so that it can
+    construction, but allow type erasure as a `AnyResponder` so that it can
     be placed in the actor's inbox. Since the inbox driver calls `Responder.respond`,
     we maintain the guarantee that the produced response is of type `R`, even after
     erasing `R` to `object`.

@@ -2,7 +2,7 @@
 
 import asyncio
 from asyncio import Future, Queue
-from typing import final, override
+from typing import cast, final, override
 
 from tractor.actor import Actor
 from tractor.errors import ActorStoppedError
@@ -24,7 +24,7 @@ class Inbox(Queue[AnyResponder]):
     through one of them.
     """
 
-    def __init__(self, capacity: int | None = None):
+    def __init__(self, owner: type[Actor], capacity: int | None = None):
         """
         Create an inbox.
 
@@ -33,6 +33,15 @@ class Inbox(Queue[AnyResponder]):
             `asyncio.QueueFull`); `None` leaves the inbox unbounded
         """
         super().__init__(maxsize=capacity if capacity is not None else 0)
+        self._owner = owner
+
+    async def get_for[A: Actor](self, actor: type[A]) -> Responder[A, object]:
+        """Get a message for this actor."""
+
+        if actor is not self._owner:
+            raise TypeError("Accessor of inbox responder is not the owner")
+
+        return cast(Responder[A, object], await self.get())
 
     @override
     async def put(self, item: AnyResponder) -> None:
