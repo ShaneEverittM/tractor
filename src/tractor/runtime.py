@@ -9,10 +9,12 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Self, override
 
 from tractor.control_flow import ControlFlow, CrashPolicy, LogCrashPolicy
+from tractor.inbox import Inbox
 from tractor.protocols import RuntimeLike
 
 if TYPE_CHECKING:
     from tractor.actor import Actor
+    from tractor.cell import ActorCell
     from tractor.message import Message
     from tractor.ref import ActorRef
 
@@ -46,7 +48,7 @@ class Runtime(RuntimeLike, AbstractAsyncContextManager["Runtime", None], Sized):
 
     def __init__(self, crash_policy: CrashPolicy | None = None) -> None:
         self._crash_policy: CrashPolicy = crash_policy or LogCrashPolicy()
-        self._actors: dict[ActorRef[Actor], None] = {}
+        self._actors: dict[ActorRef[Actor], ActorCell] = {}
         self._shutting_down: Event = Event()
 
     @override
@@ -64,14 +66,23 @@ class Runtime(RuntimeLike, AbstractAsyncContextManager["Runtime", None], Sized):
         :return: an `ActorRef` through which messages can be addressed
         :raises `RuntimeShutdownError: if called during runtime shutdown
         """
-        from tractor.ref import ActorRef  # deferred: breaks ref ↔ runtime cycle
+        # Deferred: `runtime` is imported (via `decorators`) before `ref`/`cell`
+        # in the package init order, so importing them at module top would force
+        # those modules to load mid-`runtime`-import. Constructing here sidesteps
+        # the ordering entirely.
+        from tractor.cell import ActorCell
+        from tractor.ref import ActorRef
 
         if self._shutting_down.is_set():
             raise RuntimeClosedError()
 
-        ref = ActorRef(actor, capacity=capacity, runtime=self)
-        self._actors[ref] = None
+        inbox = Inbox(capacity=capacity, owner=type(actor))
+        ref = ActorRef(actor, self)
+        self._actors[ref] = ActorCell(actor, ref, inbox, self)
         return ref
+
+    def _inbox_for(self, actor: ActorRef[Actor]) -> Inbox:
+        return self._actors[actor].inbox
 
     @override
     async def ask[A: Actor, R](
@@ -80,7 +91,7 @@ class Runtime(RuntimeLike, AbstractAsyncContextManager["Runtime", None], Sized):
         message: Message[A, R],
     ) -> R:
         """Send `message` to `ref` and wait for the reply."""
-        future = await ref._inbox.ask(message)  # pyright: ignore[reportPrivateUsage]
+        future = await self._inbox_for(ref).ask(message)
         return await future
 
     @override
@@ -90,7 +101,7 @@ class Runtime(RuntimeLike, AbstractAsyncContextManager["Runtime", None], Sized):
         message: Message[A, R],
     ) -> None:
         """Send `message` to `ref` without waiting for a reply."""
-        await ref._inbox.tell(message)  # pyright: ignore[reportPrivateUsage]
+        await self._inbox_for(ref).tell(message)
 
     @override
     async def forward[A: Actor, R](
@@ -111,7 +122,7 @@ class Runtime(RuntimeLike, AbstractAsyncContextManager["Runtime", None], Sized):
         :param message: the message to send
         :return: a future for the reply
         """
-        return await ref._inbox.ask(message)  # pyright: ignore[reportPrivateUsage]
+        return await self._inbox_for(ref).ask(message)
 
     def try_tell[A: Actor, R](
         self,
@@ -124,7 +135,7 @@ class Runtime(RuntimeLike, AbstractAsyncContextManager["Runtime", None], Sized):
         :param ref: the target actor
         :param message: the message to send
         """
-        ref._inbox.try_tell(message)  # pyright: ignore[reportPrivateUsage]
+        self._inbox_for(ref).try_tell(message)
 
     def try_ask[A: Actor, R](
         self,
@@ -140,7 +151,7 @@ class Runtime(RuntimeLike, AbstractAsyncContextManager["Runtime", None], Sized):
         :param message: the message to send
         :return: a future for the reply
         """
-        return ref._inbox.try_ask(message)  # pyright: ignore[reportPrivateUsage]
+        return self._inbox_for(ref).try_ask(message)
 
     @override
     def notify_crash(
@@ -151,6 +162,16 @@ class Runtime(RuntimeLike, AbstractAsyncContextManager["Runtime", None], Sized):
     ) -> None:
         """Called by the driver unconditionally after every panic."""
         self._crash_policy.on_crash(actor, exc, flow)
+
+    @override
+    async def stop_actor(self, ref: ActorRef[Actor]) -> None:
+        """Gracefully stop a single actor. Backs `ActorRef.stop`."""
+        await self._actors[ref].stop()
+
+    @override
+    async def join_actor(self, ref: ActorRef[Actor]) -> None:
+        """Wait for a single actor to terminate on its own. Backs `ActorRef.join`."""
+        await self._actors[ref].join()
 
     @override
     async def __aenter__(self) -> Self:
@@ -169,9 +190,9 @@ class Runtime(RuntimeLike, AbstractAsyncContextManager["Runtime", None], Sized):
     async def stop(self):
         """Stop the runtime by stopping all actors"""
         self._shutting_down.set()
-        for actor in reversed(self._actors):
+        for cell in reversed(self._actors.values()):
             with suppress(CancelledError):
-                await actor.stop()
+                await cell.stop()
 
     def count(self) -> int:
         return len(self._actors)

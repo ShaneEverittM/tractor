@@ -78,5 +78,11 @@ class RuntimeLike(MessagePort, ABC):
         capacity: int | None = None,
     ) -> ActorRef[A]: ...
 
+    @abstractmethod
+    async def stop_actor(self, ref: ActorRef[Actor]) -> None: ...
+
+    @abstractmethod
+    async def join_actor(self, ref: ActorRef[Actor]) -> None: ...
+
 
 __all__ = ["MessagePort", "RuntimeLike"]

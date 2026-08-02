@@ -6,7 +6,7 @@ type-erased, receive/respond-only handles onto an `Inbox` and its
 override it with a precise, ignore-free signature: all of the actor-typed
 bridging (pairing a received `Responder` with the actor and its context)
 happens inside the driver, where it is fully type-checked. See
-`ActorRef._driver`.
+`ActorCell._driver`.
 """
 
 from collections.abc import Awaitable, Callable

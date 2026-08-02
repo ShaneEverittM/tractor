@@ -1,4 +1,3 @@
-import asyncio
 from dataclasses import dataclass
 from typing import final, override
 
@@ -29,6 +28,5 @@ async def test_ask():
     m = Counter()
     runtime = Runtime()
     a = runtime.spawn(m)
-    runtime.try_tell(a, Increment(3))
-    await asyncio.sleep(1)
+    await runtime.ask(a, Increment(3))
     assert m.value == 3
